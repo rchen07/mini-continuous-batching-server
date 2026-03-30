@@ -114,7 +114,7 @@ class MockLLMEngine:
     async def prefill(self, request: Request) -> None:
         """
         Simulate prefill for a single request.
-        IPrefill is compute-bound and runs in parallel for all tokens in the prompt. 
+        Prefill is compute-bound and runs in parallel for all tokens in the prompt. 
         We model this as conusming wall-clock time equal to our analytical estimate of how long prefill takes on a real GPU
         """
         request.start_time = time.monotonic()
