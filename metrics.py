@@ -16,7 +16,7 @@ __all__ = ["MetricsCollector", "BenchmarkResult"]
 # Snapshot of a completed run where every field is computed once when the run finishes and never changes after
 @dataclass
 class BenchmarkResult:
-    scheduler_name: start_time
+    scheduler_name: str
     total_requests: int
 
     # Latency from arrival time to last token time in ms
