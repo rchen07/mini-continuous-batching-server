@@ -111,3 +111,65 @@ class StaticBatchingScheduler:
                     active.remove(r)
                     self.collector.record_completion(r)
                     completed += 1
+
+class ContinuousBatchingScheduler:
+    """
+    Maintains a running batch up to max_batch_size requests.
+    At every decode step, advance all active requests by 1 token, evict any that finished, and pull waiting requests from the queue
+    to fill the freed slots. Then run prefill on any newly added requests before the next decode step.
+    This will keep the batch full nearly every decode step and maximize GPU utilization and minimize tail latency.
+    """
+
+    def __init__(
+        self, engine: MockLLMEngine, queue: asyncio.Queue, collector: MetricsCollector, total_requests: int, max_batch_size: int = 8,
+    ):
+        self.engine = engine
+        self.queue = queue
+        self.collector = collector
+        self.total_requests = total_requests
+        self.max_batch_size = max_batch_size
+
+    async def _fill_slots(self, active: list[Request]) -> None:
+        """
+        Pull requests from the queue to fill available slots & run prefill on each one before adding it to the active batch.
+        Uses get_nowait() so we never block the decode loop waiting for arrivals.
+        """
+        while len(active) < self.max_batch_size:
+            try:
+                req = self.queue.get_nowait()   #tries to pull a request from the queue without blocking
+                await self.engine.prefill(req)  #prefill the new request before it joins the active batch
+                active.append(req)
+            except asyncio.QueueEmpty:
+                break
+    
+    async def run(self) -> None:
+        """
+        Decode 1 step for every request, check which request finished, 
+        fill out the freed slots by pulling from the queue and running its prefill then adding it to the batch, and repeat.
+        """
+        completed = 0
+        active: list[Request] = []
+
+        # Send the initial batch (block until we have at least 1 request)
+        first = await self.queue.get()
+        await self.engine.prefill(first)
+        active.append(first)
+
+        # Fill the remaining slots greedily
+        await self._fill_slots(active)
+
+        while completed < self.total_requests:
+            # Decode one step across all active requests
+            finished = await self.engine.decode_step(active)
+            self.collector.record_decode_step(batch_size=len(active))
+
+            # Evict finished requests
+            for r in finished:
+                active.remove(r)
+                self.collector.record_completion(r)
+                completed += 1
+                if completed >= self.total_requests:
+                    break
+ 
+            # Fill freed slots immediately with waiting requests
+            await self._fill_slots(active)
