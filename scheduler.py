@@ -327,3 +327,170 @@ class MemoryAwareContinuousBatchingScheduler:
             # Fill freed slots
             if completed < self.total_requests:
                 await self._fill_slots(active)
+
+class PriorityPreemptiveScheduler:
+    """
+    Continuous batching scheduler with priority-based preemption.
+    When a high-priority reqeust arrives and all batch slots are occupied by low-priority reqs,
+    the scheduler immediately preempts the lowest-priority running requests to make room.
+    For preemption, we can either 1) requeue evicted reqs from scratch or 2) checkpoint it by saving the tokens
+    generated and resuming from the checkpoint on the reschedule (skipping prefill and jumping to decode).
+    
+    For 1) killing and recomputing, this is faster eviction but evicted reqs pay full prefill penalty on restart
+    For 2) checkpointing and resuming, this has slightly more overhead but evicted reqs loses no decode progress
+    """
+
+    KILL_AND_RECOMPUTE = "kill_and_recompute"
+    CHECKPOINT_AND_RESUME = "checkpoint_and_resume"
+
+    def __init__(self, engine: MockLLMEngine, queue: asyncio.Queue, collector: MetricsCollector, total_requests: int, max_batch_size: int = 8, strategy: str = "kill_and_recompute"):
+        self.engine = engine
+        self.queue = queue
+        self.collector = collector
+        self.total_requests = total_requests
+        self.max_batch_size = max_batch_size
+        self.strategy = strategy
+ 
+        # Separate requeue lists for evicted requests
+        # The high priority requeue gets priority over the low priority requeue
+        self._high_requeue: list = []
+        self._low_requeue: list = []
+ 
+        # Stats
+        self.total_preemptions = 0
+
+    def _find_preemption_candidate(self, active: list) -> object:
+        """
+        Find the best low-priority candidate to preempt.
+        Prefer the request that has generated the fewest tokens (least work lost under KAR, least resume overhead under CAR)
+        """
+        low_priority = [r for r in active if r.priority == "LOW"]
+        if not low_priority:
+            return None
+        # Preempt the one that has done the least work
+        return min(low_priority, key=lambda r: r.tokens_generated)
+
+    def _preempt(self, req, active: list) -> None:
+        # Evict a request from the active batch depending on the strategy
+        active.remove(req)
+        self.total_preemptions += 1
+ 
+        if self.strategy == self.CHECKPOINT_AND_RESUME:
+            # Save decode progress so that on a resume, skip prefill and jump to decode
+            req.checkpoint_tokens = req.tokens_generated
+            # Don't reset the tokens_generated, the resume will continue from here
+            self._low_requeue.insert(0, req)
+ 
+        else: # KILL_AND_RECOMPUTE
+            # Reset all progress and restart from scratch
+            req.tokens_generated = 0
+            req.checkpoint_tokens = 0
+            req.start_time = None
+            req.finish_time = None
+            self._low_requeue.insert(0, req)
+    
+
+    async def _admit(self, req, active: list) -> bool:
+        """
+        Admit a request into the active batch.
+        For CAR resumed requests, skip prefill. For all others, run prefill first.
+        """
+        is_resuming = (
+            self.strategy == self.CHECKPOINT_AND_RESUME
+            and req.checkpoint_tokens > 0
+        )
+ 
+        if is_resuming:
+            # Resume from checkpoint -> skip prefill entirely
+            # tokens_generated already set to checkpoint value
+            req.start_time = time.monotonic()
+            active.append(req)
+        else:
+            # Fresh start -> run prefill
+            await self.engine.prefill(req)
+            active.append(req)
+ 
+        return True
+    
+
+    async def _fill_slots(self, active: list, incoming_priority: str = None) -> None:
+        """
+        Fill available batch slots. Pull from the high-priority requeue first, low-priority requeue second, and main queue last
+        If incoming_priority is high and batch is full of low requests, preempt a low request to make room.
+        """
+        # If a high request is waiting and batch is full of low, preempt
+        if (incoming_priority == "HIGH"
+                and len(active) >= self.max_batch_size):
+            candidate = self._find_preemption_candidate(active)
+            if candidate is not None:
+                self._preempt(candidate, active)
+ 
+        while len(active) < self.max_batch_size:
+            req = None
+ 
+            # Pull from requeues first, then main queue
+            if self._high_requeue:
+                req = self._high_requeue.pop(0)
+            elif self._low_requeue:
+                req = self._low_requeue.pop(0)
+            else:
+                try:
+                    req = self.queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+ 
+            # If incoming is high and slot just opened via preemption,
+            # prioritize the high request over what we just pulled
+            await self._admit(req, active)
+    
+
+    async def run(self) -> None:
+        completed = 0
+        active: list = []
+ 
+        first = await self.queue.get()
+        await self._admit(first, active)
+        await self._fill_slots(active)
+ 
+        while completed < self.total_requests:
+            if not active:
+                req = await self.queue.get()
+                await self._admit(req, active)
+                await self._fill_slots(active)
+                continue
+ 
+            # Decode one step
+            finished = await self.engine.decode_step(active)
+            self.collector.record_decode_step(batch_size=len(active))
+ 
+            # Process finished requests
+            for r in finished:
+                active.remove(r)
+                self.collector.record_completion(r)
+                completed += 1
+                if completed >= self.total_requests:
+                    break
+ 
+            if completed >= self.total_requests:
+                break
+ 
+            # Check if any high-priority requests are waiting
+            # Peek at the queue without blocking
+            next_priority = None
+            try:
+                peeked = self.queue.get_nowait()
+                next_priority = peeked.priority
+                # Put it back at the front
+                temp = [peeked]
+                while True:
+                    try:
+                        temp.append(self.queue.get_nowait())
+                    except asyncio.QueueEmpty:
+                        break
+                for r in temp:
+                    await self.queue.put(r)
+            except asyncio.QueueEmpty:
+                pass
+ 
+            # Fill freed slots, passing incoming priority for preemption check
+            await self._fill_slots(active, incoming_priority=next_priority)
