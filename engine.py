@@ -18,12 +18,18 @@ from typing import Optional
 prefill_cost_per_token = 0.00005 # 0.05ms per prompt token
 decode_cost_per_token = 0.005  # 5ms per decode step (memory-bandwidth bound)
 
+# Priority levels
+HIGH = "HIGH"
+LOW = "LOW"
+
 # Request dataclass
 @dataclass
 class Request:
     request_id: int
     prompt_len: int
-    output_len: int # ground truth
+    output_len: int # ground truth, not seen by scheduler
+
+    priority: str = LOW # high priority reqs can preempt low priority reqs mid-decode
 
     # Timing: set by the system as the request moves through stages
     arrival_time: float = field(default_factory=time.monotonic)
@@ -32,6 +38,9 @@ class Request:
 
     # Decode progress: tracks how many tokens have been generated so far
     tokens_generated: int = 0
+
+    # Saved progress for checkpoint-and-resume strategy
+    checkpoint_tokens: int = 0
 
     @property
     def is_finished(self) -> bool:
@@ -67,9 +76,10 @@ class RequestGenerator:
                     This distribution breaks FIFO batching -> more evidence/reasoning to use continuous batching
     """
 
-    def __init__(self, seed: int = 42):
+    def __init__(self, seed: int = 42, high_priority_fraction: float = 0.0):
         self.rng = random.Random(seed)
         self._counter = 0
+        self.high_priority_fraction = high_priority_fraction
 
     def sample_prompt_len(self) -> int:
         raw = self.rng.lognormvariate(mu=5.0, sigma=0.8)
@@ -78,6 +88,9 @@ class RequestGenerator:
     def sample_output_len(self) -> int:
         raw = self.rng.lognormvariate(mu=4.5, sigma=1.2)
         return max(1, min(int(raw), 2048))
+    
+    def sample_priority(self) -> str:
+        return HIGH if self.rng.random() < self.high_priority_fraction else LOW
 
     def generate(self, arrival_time: Optional[float] = None) -> Request:
         self._counter += 1
@@ -85,6 +98,7 @@ class RequestGenerator:
             request_id=self._counter,
             prompt_len=self.sample_prompt_len(),
             output_len=self.sample_output_len(),
+            priority=self.sample_priority(),
             arrival_time=arrival_time if arrival_time is not None else time.monotonic(),
         )
 

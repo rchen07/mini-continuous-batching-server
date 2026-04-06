@@ -81,6 +81,10 @@ class MetricsCollector:
         self._latencies_ms: list[float] = [] # e2e latency
         self._ttfts_ms: list[float] = [] # TTFT
 
+        # per-prioirty-class tracking, tracks HIGH and LOW separately
+        self._high_latencies_ms: list[float] = []
+        self._low_latencies_ms: list[float] = []
+
         # GPU utilization tracking
         self._total_decode_steps: int = 0
         self._full_batch_steps: int = 0  # steps where batch == max_batch_size
@@ -88,7 +92,13 @@ class MetricsCollector:
     def record_completion(self, request: Request) -> None:
         """Call when a request finishes"""
         if request.latency is not None:
-            self._latencies_ms.append(request.latency * 1000)
+            lat_ms = request.latency * 1000
+            self._latencies_ms.append(lat_ms)
+            # track by priority class
+            if request.priority == "HIGH":
+                self._high_latencies_ms.append(lat_ms)
+            else:
+                self._low_latencies_ms.append(lat_ms)
         if request.time_to_first_token is not None:
             self._ttfts_ms.append(request.time_to_first_token * 1000)
     
@@ -99,6 +109,24 @@ class MetricsCollector:
         self._total_decode_steps += 1
         if batch_size >= self.max_batch_size:
             self._full_batch_steps += 1
+    
+    def priority_summary(self) -> dict:
+        # Returns per-priority-class latency stats to measure the diff classes separately
+        def stats(latencies):
+            if not latencies:
+                return {"count": 0, "mean": 0, "p50": 0, "p95": 0, "p99": 0}
+            s = sorted(latencies)
+            return {
+                "count": len(s),
+                "mean": statistics.mean(s),
+                "p50": _percentile(s, 50),
+                "p95": _percentile(s, 95),
+                "p99": _percentile(s, 99),
+            }
+        return {
+            "HIGH": stats(self._high_latencies_ms),
+            "LOW": stats(self._low_latencies_ms),
+        }
 
     def finalize(self) -> BenchmarkResult:
         """Compute all statistics and return an immutable BenchmarkResult"""
