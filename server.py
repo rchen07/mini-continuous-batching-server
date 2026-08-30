@@ -67,6 +67,41 @@ async def submit_request(body: SubmitRequestBody) -> SubmitRequestResponse:
     return SubmitRequestResponse(request_id=req.request_id)
 
 
+class RequestStatusResponse(BaseModel):
+    request_id: int
+    status: str
+    tokens_generated: int
+    output_len: int
+    ttft_ms: float | None
+    latency_ms: float | None
+
+
+@app.get("/requests/{request_id}", response_model=RequestStatusResponse)
+async def get_request(request_id: int) -> RequestStatusResponse:
+    req = app.state.request_store.get(request_id)
+    if req is None:
+        raise HTTPException(status_code=404, detail="request not found")
+
+    if req.start_time is None:
+        status = "queued"
+    elif req.is_finished:
+        status = "done"
+    else:
+        status = "running"
+
+    ttft = req.time_to_first_token
+    latency = req.latency
+
+    return RequestStatusResponse(
+        request_id=req.request_id,
+        status=status,
+        tokens_generated=req.tokens_generated,
+        output_len=req.output_len,
+        ttft_ms=ttft * 1000 if ttft is not None else None,
+        latency_ms=latency * 1000 if latency is not None else None,
+    )
+
+
 @app.get("/health")
 async def health():
     task: asyncio.Task = app.state.scheduler_task
