@@ -8,6 +8,7 @@ import itertools
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
 
 from block_manager import BlockManager
 from engine import MockLLMEngine, Request, RequestGenerator
@@ -44,6 +45,26 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+
+# defines what the caller must send in the POST body to create a new request (prompt length must be > 0)
+class SubmitRequestBody(BaseModel):
+    prompt_len: int = Field(gt=0)
+
+# defines what the caller gets back; for now, we're only serializing the request_id in the response
+class SubmitRequestResponse(BaseModel):
+    request_id: int
+
+# set up the POST endpoint to accept a request, create a Request object, and enqueue it for processing
+@app.post("/requests", response_model=SubmitRequestResponse)
+async def submit_request(body: SubmitRequestBody) -> SubmitRequestResponse:
+    req = Request(
+        request_id=next(app.state.id_counter),              # pulls the next int from itertools.count
+        prompt_len=body.prompt_len,                         # uses the prompt length from the request body
+        output_len=app.state.generator.sample_output_len(), # output length sampled from dist
+    )
+    app.state.request_store[req.request_id] = req           # store so GET can find it later
+    await app.state.queue.put(req)                          # hand to scheduler
+    return SubmitRequestResponse(request_id=req.request_id)
 
 
 @app.get("/health")
