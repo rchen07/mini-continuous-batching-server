@@ -66,7 +66,8 @@ async def submit_request(body: SubmitRequestBody) -> SubmitRequestResponse:
     await app.state.queue.put(req)                          # hand to scheduler
     return SubmitRequestResponse(request_id=req.request_id)
 
-
+# defines what the caller gets back when they query the status of a request
+# includes request_id, status, tokens_generated, output_len, and optional ttft_ms and latency_ms
 class RequestStatusResponse(BaseModel):
     request_id: int
     status: str
@@ -75,13 +76,15 @@ class RequestStatusResponse(BaseModel):
     ttft_ms: float | None
     latency_ms: float | None
 
-
+# request_id: int in the signature tells FastAPI to extract the ID from the url and validate it's an integer
 @app.get("/requests/{request_id}", response_model=RequestStatusResponse)
 async def get_request(request_id: int) -> RequestStatusResponse:
+    # look up the Request object by ID, and if it was never submitted, return a 404
     req = app.state.request_store.get(request_id)
     if req is None:
         raise HTTPException(status_code=404, detail="request not found")
 
+    # derive status purely from fields the scheduler is already maintaining
     if req.start_time is None:
         status = "queued"
     elif req.is_finished:
