@@ -15,8 +15,9 @@ from engine import MockLLMEngine, Request, RequestGenerator
 from metrics import MetricsCollector
 from scheduler import MemoryAwareContinuousBatchingScheduler
 
-MAX_BATCH_SIZE = 8
-TOTAL_BLOCKS = 10_000
+import os
+MAX_BATCH_SIZE = int(os.environ.get("MAX_BATCH_SIZE", "8"))
+TOTAL_BLOCKS = int(os.environ.get("TOTAL_BLOCKS", "10000"))
 
 # One-time setup code: essentially identical to run_benchmark()'s setup block but with inf requests instead of a number
 @asynccontextmanager

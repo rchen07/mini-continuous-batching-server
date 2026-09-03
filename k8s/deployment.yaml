@@ -1,2 +1,42 @@
-# Kubernetes Deployment for mini-continuous-batching-server
-# Implemented in piece 3 (Kubernetes), after piece 2 (Docker) is complete.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcb-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcb-server
+  template:
+    metadata:
+      labels:
+        app: mcb-server
+    spec:
+      containers:
+        - name: mcb-server
+          image: mcb-server:latest
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef:
+                name: mcb-server-config
+          ports:
+            - containerPort: 8000
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
