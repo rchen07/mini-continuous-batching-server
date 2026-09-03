@@ -71,6 +71,7 @@ class BlockManager:
     
     def blocks_needed(self, tokens_generated: int, prompt_len: int) -> int:
         # Computes how many total blocks a request neds given its current length
+        # Unit of allocation is blocks, where 1 block = 16 tokens
         # Blocks needed = ceiling of total_tokens / BLOCK_SIZE
         total_tokens = prompt_len + tokens_generated
         return max(1, (total_tokens + BLOCK_SIZE - 1) // BLOCK_SIZE)
@@ -135,7 +136,7 @@ class BlockManager:
         while self._free_blocks < blocks_needed and self._lru:
             evicted_lru = self.evict_lru()
             if evicted_lru is not None:
-                evicted.append(evicted_id)
+                evicted.append(evicted_lru)
         return evicted
 
     # Stats
