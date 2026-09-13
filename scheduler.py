@@ -19,6 +19,7 @@ __all__ = [
     "StaticBatchingScheduler",
     "ContinuousBatchingScheduler",
     "MemoryAwareContinuousBatchingScheduler",
+    "DisaggregatedScheduler",
 ]
  
 # NoBatchingScheduler: process 1 request at a time, fully sequentially
@@ -494,3 +495,125 @@ class PriorityPreemptiveScheduler:
  
             # Fill freed slots, passing incoming priority for preemption check
             await self._fill_slots(active, incoming_priority=next_priority)
+
+
+class DisaggregatedScheduler:
+    """
+    Prefill/decode disaggregated scheduler
+    2 concurrent asyncio tasks share a handoff queue (_prefill_done).
+    Prefill worker runs engine.prefill() independently. The decode worker
+    never touches prefill. It just checks _prefill_done for ready-to-decode requests. 
+    While a long prefill sleeps, decode steps for already-admitted requests continue running uninterrupted.
+    """
+
+    def __init__(
+        self,
+        engine: MockLLMEngine,
+        queue: asyncio.Queue,
+        collector: MetricsCollector,
+        total_requests: int,
+        max_batch_size: int = 8,
+        block_manager: BlockManager = None,
+    ):
+        self.engine = engine
+        self.queue = queue
+        self.collector = collector
+        self.total_requests = total_requests
+        self.max_batch_size = max_batch_size
+        self.bm = block_manager or BlockManager(total_blocks=10_000)
+        # Handoff queue/channel between prefill and decoder workers: prefill worker producer, decode worker consumer
+        # maxsize=max_batch_size provides natural backpressure when decode is saturated.
+        self._prefill_done: asyncio.Queue = asyncio.Queue(maxsize=max_batch_size)
+        # Owned by decode worker; prefill worker reads it only during eviction (safe: asyncio is single-threaded).
+        self._active: list[Request] = []
+        self.total_evictions = 0
+
+    async def _prefill_worker(self) -> None:
+        while True:
+            req = await self.queue.get()
+
+            # eviction path: only when the KV cache pool is exhausted and we need to free blocks for the prompt
+            # we do LRU eviction, evicting requests that have already been prefilled and are mid-decode (not mid-prefill)
+            # LRU policy picks the request whose last decode step was the longest ago
+            blocks_for_prompt = self.bm.blocks_needed(tokens_generated=0, prompt_len=req.prompt_len)
+
+            if not self.bm.can_allocate(req.request_id, 0, req.prompt_len):
+                evicted_ids = self.bm.evict_until_free(blocks_for_prompt)
+                self.total_evictions += len(evicted_ids)
+                for evicted_id in evicted_ids:
+                    # for evicted requests, its blocks are freed from the pool
+                    # progress is completely reset, and it goes back into self.queue -> kill-and-recompute strategy
+                    evicted_req = next(
+                        (r for r in self._active if r.request_id == evicted_id), None
+                    )
+                    if evicted_req is not None:
+                        self._active.remove(evicted_req)
+                        evicted_req.tokens_generated = 0
+                        evicted_req.start_time = None
+                        evicted_req.finish_time = None
+                        await self.queue.put(evicted_req)
+
+            if not self.bm.can_allocate(req.request_id, 0, req.prompt_len):
+                # if still not enough blocks after eviction, then we requeue and yield to avoid spinning
+                await self.queue.put(req)
+                await asyncio.sleep(0)
+                continue
+
+            await self.engine.prefill(req)
+            self.bm.allocate(req.request_id, 0, req.prompt_len)
+            await self._prefill_done.put(req)
+
+    async def _decode_worker(self) -> None:
+        completed = 0
+
+        while completed < self.total_requests:
+            # Drain _prefill_done to fill available slots
+            while len(self._active) < self.max_batch_size:
+                try:
+                    req = self._prefill_done.get_nowait()
+                    self._active.append(req)
+                except asyncio.QueueEmpty:
+                    break
+
+            if not self._active:
+                # No prefilled requests ready yet, so block until one arrives.
+                req = await self._prefill_done.get()
+                self._active.append(req)
+
+            # Decode step for all active requests, 1 token for each request in the batch simultaneously.
+            finished = await self.engine.decode_step(self._active)
+            self.collector.record_decode_step(batch_size=len(self._active))
+
+            still_active = []
+            for req in self._active:
+                if req not in finished:
+                    # For every request that didn't finish, try to allocate the next block
+                    alloc_ok = self.bm.allocate(req.request_id, req.tokens_generated, req.prompt_len)
+                    if not alloc_ok:
+                        # Mid-decode block allocation failure: reset and requeue
+                        self.bm.free(req.request_id)
+                        req.tokens_generated = 0
+                        req.start_time = None
+                        req.finish_time = None
+                        await self.queue.put(req)
+                        self.total_evictions += 1
+                    else:
+                        still_active.append(req)
+
+            for r in finished:
+                self.bm.free(r.request_id)
+                self.collector.record_completion(r)
+                completed += 1
+                if completed >= self.total_requests:
+                    break
+
+            self._active = still_active
+
+    async def run(self) -> None:
+        # prefill_task runs forever until prefill_task.cancel() fires when the decode task finishes
+        prefill_task = asyncio.create_task(self._prefill_worker())
+        decode_task = asyncio.create_task(self._decode_worker())
+        try:
+            await decode_task
+        finally:
+            prefill_task.cancel()

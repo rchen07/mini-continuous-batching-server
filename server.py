@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from block_manager import BlockManager
 from engine import MockLLMEngine, Request, RequestGenerator
 from metrics import MetricsCollector
-from scheduler import MemoryAwareContinuousBatchingScheduler
+from scheduler import DisaggregatedScheduler
 
 import os
 MAX_BATCH_SIZE = int(os.environ.get("MAX_BATCH_SIZE", "8"))
@@ -25,7 +25,7 @@ async def lifespan(app: FastAPI):
     queue: asyncio.Queue = asyncio.Queue()
     engine = MockLLMEngine()
     collector = MetricsCollector(scheduler_name="http-service", max_batch_size=MAX_BATCH_SIZE)
-    scheduler = MemoryAwareContinuousBatchingScheduler(
+    scheduler = DisaggregatedScheduler(
         engine=engine,
         queue=queue,
         collector=collector,
