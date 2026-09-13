@@ -4,6 +4,8 @@ and pushing them into a shared asyncio.Queue that the scheduler reads from.
 Poisson arrivals: time between consecutive requests is exponentially distributed with mean = 1/rate_per_sec.
 It's the standard model for web traffic and matches LLM serving workloads as well.
 """
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import asyncio
 import random

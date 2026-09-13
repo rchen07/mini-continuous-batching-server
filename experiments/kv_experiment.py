@@ -4,6 +4,8 @@ and measures how P99 latency degrades.
 
 The goal is to find the utilization cliff point which is when the eviction behavior begins to hurt latency.
 """
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import asyncio
 import time

@@ -8,6 +8,8 @@ Experiments:
 1. Baseline vs KAR vs CAR at fixed 20% high-priority fraction to find how much preemption helps high-priority class
 2. Sweep high-priority fraction (10% -> 50%) to find at what fraction does CAR overhead exceed KAR savings
 """
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import asyncio
 import time

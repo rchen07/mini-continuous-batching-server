@@ -3,6 +3,8 @@ Runs two experiments against all 3 schedulers and prints results.
 Experiment 1: vary the arrival rate (batch_size=8 is fixed)
 Experiment 2: vary the batch size (rate=4.0 req/s is fixed)
 """
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import asyncio
 from benchmark import run_benchmark

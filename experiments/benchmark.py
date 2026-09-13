@@ -2,6 +2,9 @@
 Benchmark runner that wires together the client, engine, schedulers, and metrics collector.
 Runs each scheduler against the same request distribution and prints a side-by-side comparison.
 """
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
 import asyncio
 import time
 from engine import MockLLMEngine, RequestGenerator
