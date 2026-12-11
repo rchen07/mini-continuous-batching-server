@@ -3,3 +3,8 @@
 __pycache__/
 CLAUDE.md
 *.png
+
+# Hugging Face model cache
+~/.cache/huggingface/
+.cache/huggingface/
+*.safetensors
