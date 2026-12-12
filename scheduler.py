@@ -47,9 +47,13 @@ class NoBatchingScheduler:
             req: Request = await self.queue.get()
  
             # Prefill
+            # Here prefill just runs prompt_ids[:-1] throuthe model and stores the resulting KV cache 
+            # in self._cache[req_id] and stashes prompt_ids[-1] in self._last_token[req_id]
             await self.engine.prefill(req)
  
             # Decode one token at a time until finished
+            # Feeds self._last_token[req_id] through the model with the stored cache, reads the token
+            # via output.logits[0, -1].argmax(), appends it to self._generated_ids[req_id], and updates the cache.
             while not req.is_finished:
                 finished = await self.engine.decode_step([req])
                 self.collector.record_decode_step(batch_size=1)
