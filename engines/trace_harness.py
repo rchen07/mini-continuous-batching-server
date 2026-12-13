@@ -144,5 +144,5 @@ def _percentile(sorted_data: list[float], p: int) -> float:
     if not sorted_data:
         return 0.0
     n = len(sorted_data)
-    idx = max(0, min(n - 1, int(p / 100 * n)))
+    idx = max(0, min(n - 1, -(-p * n // 100) - 1))
     return sorted_data[idx]

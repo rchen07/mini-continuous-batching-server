@@ -3,7 +3,7 @@ import pathlib
 
 from engine import MockLLMEngine
 from scheduler import ContinuousBatchingScheduler
-from engines.trace_harness import TraceEntry, TraceReplayer
+from engines.trace_harness import TraceEntry, TraceReplayer, _percentile
 
 # Smoke test that builds a 3-entry trace and runs it through 
 # ContinuousBatchingScheduler on a zero-latency mock engine, then asserts
@@ -18,3 +18,9 @@ async def test_harness_writes_valid_json(tmp_path):
     assert data["total_requests"] == 3
     assert data["itl_mean_ms"] >= 0
     assert data["goodput_rps"] >= 0
+
+
+def test_percentile_p95_of_20_samples():
+    # 20 sorted values 1..20; p95 nearest-rank = index 18 (value 19), not index 19 (value 20)
+    data = list(range(1, 21))  # [1, 2, ..., 20]
+    assert _percentile(data, 95) == 19
